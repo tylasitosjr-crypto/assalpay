@@ -1,0 +1,316 @@
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  id           String         @id @default(cuid())
+  customId     String?        @unique
+  username     String         @unique
+  email        String         @unique
+  password     String
+  name         String
+  role         String         // 'admin', 'caisse', 'resp_stock', 'agent_stock' or custom role code
+  title        String
+  badge        String?
+  avatar       String?
+  active       Boolean        @default(true)
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  invoices     Invoice[]
+  cashSessions CashSession[]
+  auditLogs    AuditLog[]
+  movements    StockMovement[]
+}
+
+model Role {
+  id            String    @id // e.g. "role_admin", "role_caisse", or cuid()
+  name          String    @unique // e.g. "admin", "caisse", "resp_stock", "agent_stock", or "superviseur"
+  label         String    // e.g. "Superviseur de Caisse"
+  badge         String?   // e.g. "Ventes & Contrôle"
+  description   String?
+  color         String?   @default("#3b82f6")
+  icon          String?   @default("🛡️")
+  defaultPath   String    @default("/")
+  allowedRoutes Json      // array of paths, e.g. ["/", "/pos", "/invoices"]
+  permissions   Json      // { canAdjustStock: true, canAccessPOS: true, ... }
+  isSystem      Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+}
+
+model Depot {
+  id           String          @id // "DEP-01", "DEP-02", "DEP-03"
+  name         String
+  location     String
+  manager      String?
+  capacity     String?
+  active       Boolean         @default(true)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  stockLevels  StockLevel[]
+  movements    StockMovement[]
+  invoices     Invoice[]
+  receipts     Receipt[]
+  deliveries   Delivery[]
+}
+
+model Product {
+  id                  String          @id @default(cuid())
+  customId            String?         @unique // "prod-1", "prod-2"
+  ref                 String          @unique
+  barcode             String?
+  name                String
+  category            String
+  unitBase            String          @default("pièce")
+  purchasePrice       Float           @default(0)
+  stockAlertThreshold Int             @default(10)
+  active              Boolean         @default(true)
+  saleUnits           Json?           // [{ unit, factor, priceGross, priceSemi, priceDetail }]
+  stockByDepot        Json?           // { "DEP-01": { physical: 120, reserved: 0 } }
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  stockLevels         StockLevel[]
+  invoiceItems        InvoiceItem[]
+  receiptItems        ReceiptItem[]
+  movements           StockMovement[]
+}
+
+model StockLevel {
+  id        String   @id @default(cuid())
+  productId String
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  depotId   String
+  depot     Depot    @relation(fields: [depotId], references: [id], onDelete: Cascade)
+  physical  Int      @default(0)
+  reserved  Int      @default(0)
+  transit   Int      @default(0)
+  updatedAt DateTime @updatedAt
+
+  @@unique([productId, depotId])
+}
+
+model Customer {
+  id             String          @id // "CLI-000", "CLI-001"
+  name           String
+  phone          String?
+  email          String?
+  address        String?
+  creditLimit    Float           @default(0)
+  debtAmount     Float           @default(0)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  invoices       Invoice[]
+  creditPayments CreditPayment[]
+  deliveries     Delivery[]
+}
+
+model Supplier {
+  id        String    @id // "FOU-001"
+  name      String
+  contact   String?
+  phone     String?
+  email     String?
+  address   String?
+  nif       String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  receipts  Receipt[]
+}
+
+model Invoice {
+  id            String           @id // "FACT-2026-0001"
+  invoiceNumber String?
+  date          DateTime         @default(now())
+  customerId    String
+  customer      Customer         @relation(fields: [customerId], references: [id])
+  customerName  String
+  depotId       String
+  depot         Depot            @relation(fields: [depotId], references: [id])
+  sessionId     String?
+  userId        String?
+  user          User?            @relation(fields: [userId], references: [id])
+  subtotal      Float            @default(0)
+  discount      Float            @default(0)
+  total         Float            @default(0)
+  paidAmount    Float            @default(0)
+  status        String           @default("PAYÉ") // "PAYÉ", "PARTIEL", "NON PAYÉ", "ANNULÉ"
+  voidedBy      String?
+  voidedAt      DateTime?
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+
+  items         InvoiceItem[]
+  payments      InvoicePayment[]
+  deliveries    Delivery[]
+}
+
+model InvoiceItem {
+  id          String   @id @default(cuid())
+  invoiceId   String
+  invoice     Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  productId   String?
+  product     Product? @relation(fields: [productId], references: [id])
+  productName String
+  unit        String
+  unitFactor  Int      @default(1)
+  quantity    Int      @default(1)
+  unitPrice   Float    @default(0)
+  total       Float    @default(0)
+}
+
+model InvoicePayment {
+  id        String   @id @default(cuid())
+  invoiceId String
+  invoice   Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  method    String   // "Cash", "Waafi", "CAC", "Saba", "Exim Bank"
+  amount    Float    @default(0)
+  reference String?
+  createdAt DateTime @default(now())
+}
+
+model StockMovement {
+  id          String   @id // "MVT-0001" or cuid()
+  date        DateTime @default(now())
+  type        String   // "IN", "OUT", "ADJUSTMENT", "RETURN"
+  productId   String?
+  product     Product? @relation(fields: [productId], references: [id])
+  productName String
+  depotId     String
+  depot       Depot    @relation(fields: [depotId], references: [id])
+  quantity    Int
+  unit        String   @default("pièce")
+  documentRef String?
+  lot         String?
+  reason      String?
+  userId      String?
+  user        User?    @relation(fields: [userId], references: [id])
+  userName    String?
+  createdAt   DateTime @default(now())
+}
+
+model Receipt {
+  id          String        @id // "REC-2026-001"
+  supplierId  String
+  supplier    Supplier      @relation(fields: [supplierId], references: [id])
+  depotId     String
+  depot       Depot         @relation(fields: [depotId], references: [id])
+  invoiceRef  String?
+  status      String        @default("BROUILLON") // "BROUILLON", "CONTRÔLE", "VALIDÉ"
+  totalCost   Float         @default(0)
+  createdBy   String?
+  validatedBy String?
+  validatedAt DateTime?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  items       ReceiptItem[]
+}
+
+model ReceiptItem {
+  id          String   @id @default(cuid())
+  receiptId   String
+  receipt     Receipt  @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  productId   String?
+  product     Product? @relation(fields: [productId], references: [id])
+  productName String
+  quantity    Int      @default(1)
+  unit        String   @default("carton")
+  costPrice   Float    @default(0)
+  lot         String?
+  expiryDate  String?
+}
+
+model Delivery {
+  id           String    @id // "BL-2026-001"
+  invoiceId    String?
+  invoice      Invoice?  @relation(fields: [invoiceId], references: [id])
+  customerId   String?
+  customer     Customer? @relation(fields: [customerId], references: [id])
+  customerName String?
+  depotId      String?
+  depot        Depot?    @relation(fields: [depotId], references: [id])
+  driver       String?
+  status       String    @default("À_PRÉPARER") // "À_PRÉPARER", "PRÉPARÉ", "EN_ATTENTE", "VALIDÉ", "LIVRÉ", "ANNULÉ"
+  note         String?
+  items        Json?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+}
+
+model CashSession {
+  id              String    @id // "SES-0001"
+  userId          String
+  user            User      @relation(fields: [userId], references: [id])
+  userName        String
+  depotId         String
+  openAmount      Float     @default(0)
+  openedAt        DateTime  @default(now())
+  closedAt        DateTime?
+  status          String    @default("OUVERT") // "OUVERT", "CLÔTURÉ"
+  countedAmounts  Json?
+  expectedAmounts Json?
+  difference      Float?
+  note            String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+}
+
+model Expense {
+  id             String   @id // "EXP-001"
+  date           DateTime @default(now())
+  category       String
+  beneficiary    String
+  amount         Float
+  paymentMethod  String   @default("Cash")
+  description    String?
+  approvalStatus String   @default("APPROUVÉ") // "EN_ATTENTE", "APPROUVÉ", "REJETÉ"
+  approvedBy     String?
+  sessionId      String?
+  createdBy      String?
+  createdAt      DateTime @default(now())
+}
+
+model CreditPayment {
+  id          String   @id @default(cuid())
+  customerId  String
+  customer    Customer @relation(fields: [customerId], references: [id])
+  sessionId   String?
+  amount      Float
+  method      String   @default("Cash")
+  note        String?
+  collectedBy String?
+  date        DateTime @default(now())
+  createdAt   DateTime @default(now())
+}
+
+model AuditLog {
+  id        String   @id // "LOG-001"
+  timestamp DateTime @default(now())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id])
+  userName  String
+  action    String
+  details   Json?
+}
+
+model CompanySetting {
+  id        String   @id @default("COMPANY-1")
+  name      String   @default("GRISPELLA GENERAL TRADING SARL")
+  phone     String?
+  email     String?
+  address   String?
+  nif       String?
+  currency  String   @default("FDJ")
+  data      Json?
+}
